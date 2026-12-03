@@ -108,7 +108,9 @@ class TestBell(unittest.IsolatedAsyncioTestCase):
 
     async def tick(self, online):
         self.reply["data"]["online"] = online
-        await check(self.local, self.settings, self.adapter, self.incident, self.logger)
+        return await check(
+            self.local, self.settings, self.adapter, self.incident, self.logger
+        )
 
     async def test_each_channels_wire_format_and_signatures(self):
         self.settings.pushplus.topic = "operations"
@@ -173,9 +175,8 @@ class TestBell(unittest.IsolatedAsyncioTestCase):
 
     async def test_outage_debounce_partial_failure_recovery_and_new_incident(self):
         await self.tick(True)
-        await self.tick(False)
+        await self.tick(None)
         await self.tick(True)
-        await self.tick(False)
         self.assertEqual(self.pushes, [])
         self.responses["oapi.dingtalk.com"] = {"errcode": 310000, "errmsg": "secret"}
         with self.assertLogs(self.logger, "WARNING") as logs:
@@ -250,7 +251,6 @@ class TestBell(unittest.IsolatedAsyncioTestCase):
         self.responses["oapi.dingtalk.com"] = {"errcode": 310000}
         with self.assertLogs(self.logger, "WARNING"):
             await self.tick(False)
-            await self.tick(False)
         self.assertEqual(len(self.pushes), 4)
         # NapCat 被踢后重启，探测变为不可达：只补发失败渠道，不追加「未知」告警。
         self.responses["oapi.dingtalk.com"] = {"errcode": 0}
@@ -282,9 +282,9 @@ class TestBell(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.pushes), 4)
         self.assertTrue(all("探测已恢复" in str(body) for _, body in self.pushes))
 
-    async def test_mixed_failures_before_confirmed_offline(self):
+    async def test_unknown_to_confirmed_offline_is_immediate(self):
         await self.tick(None)
-        await self.tick(False)
+        await self.tick(None)
         self.assertEqual(len(self.pushes), 4)
         self.assertTrue(all("在线状态未知" in str(body) for _, body in self.pushes))
         self.pushes.clear()
@@ -296,6 +296,73 @@ class TestBell(unittest.IsolatedAsyncioTestCase):
         await self.tick(True)
         self.assertEqual(len(self.pushes), 4)
         self.assertTrue(all("QQ 已恢复上线" in str(body) for _, body in self.pushes))
+
+    async def test_repeats_at_deadline_and_rechecks_before_sending(self):
+        self.settings.plugin.interval_seconds = 900
+        with patch("bell.monitor.monotonic", return_value=0.0) as clock:
+            self.assertEqual(await self.tick(False), 300)
+            self.assertEqual(len(self.pushes), 4)
+            for start in (0, 300):
+                self.pushes.clear()
+                clock.return_value = start + 299
+                self.assertEqual(await self.tick(False), 1)
+                self.assertEqual(self.pushes, [])
+                clock.return_value = start + 300
+                self.assertEqual(await self.tick(False), 300)
+                self.assertEqual(len(self.pushes), 4)
+                self.assertTrue(all("尚未恢复" in str(body) for _, body in self.pushes))
+            self.pushes.clear()
+            clock.return_value = 900
+            self.assertEqual(await self.tick(True), 900)
+            self.assertEqual(len(self.pushes), 4)
+            self.assertTrue(
+                all("QQ 已恢复上线" in str(body) for _, body in self.pushes)
+            )
+            self.pushes.clear()
+            await self.tick(True)
+            self.assertEqual(self.pushes, [])
+            await self.tick(False)
+            self.assertEqual(len(self.pushes), 4)
+            self.assertTrue(all("QQ 已掉线" in str(body) for _, body in self.pushes))
+
+    async def test_zero_cooldown_disables_only_repeats(self):
+        self.settings.plugin.notify_cooldown_seconds = 0
+        with patch("bell.monitor.monotonic", return_value=0.0) as clock:
+            await self.tick(False)
+            self.assertEqual(len(self.pushes), 4)
+            self.pushes.clear()
+            clock.return_value = 86400
+            self.assertEqual(
+                await self.tick(False), self.settings.plugin.interval_seconds
+            )
+            self.assertEqual(self.pushes, [])
+            await self.tick(True)
+            self.assertEqual(len(self.pushes), 4)
+            self.pushes.clear()
+            await self.tick(False)
+            self.assertEqual(len(self.pushes), 4)
+
+    async def test_failed_channel_retries_independently_of_successful_reminder(self):
+        self.settings.plugin.notify_cooldown_seconds = 10
+        self.settings.plugin.interval_seconds = 4
+        with patch("bell.monitor.monotonic", return_value=0.0) as clock:
+            await self.tick(False)
+            self.pushes.clear()
+            clock.return_value = 10
+            self.responses["www.pushplus.plus"] = {"code": 500}
+            with self.assertLogs(self.logger, "WARNING"):
+                self.assertEqual(await self.tick(False), 4)
+            self.assertEqual(len(self.pushes), 4)
+            self.pushes.clear()
+            self.responses["www.pushplus.plus"] = {"code": 200}
+            clock.return_value = 14
+            await self.tick(False)
+            self.assertEqual([host for host, _ in self.pushes], ["www.pushplus.plus"])
+            self.pushes.clear()
+            clock.return_value = 20
+            await self.tick(False)
+            self.assertEqual(len(self.pushes), 3)
+            self.assertNotIn("www.pushplus.plus", dict(self.pushes))
 
     async def test_http_and_business_failures(self):
         for status, body in (

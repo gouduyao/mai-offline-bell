@@ -48,7 +48,16 @@ class PluginOptions(PluginConfigBase):
         10, label="超时（秒）", hint="单次探测或单次推送的总超时", ge=1, le=120
     )
     failure_threshold: int = option(
-        2, label="连续失败次数", hint="连续几次检查异常后发送提醒", ge=1
+        2,
+        label="连续失败次数",
+        hint="连续几次查不到账号状态后提醒。明确离线时立即通知",
+        ge=1,
+    )
+    notify_cooldown_seconds: int = option(
+        300,
+        label="通知冷却间隔（秒）",
+        hint="持续离线时再次提醒的间隔。设为 0 时每次掉线只提醒一次",
+        ge=0,
     )
     notify_recovery: bool = option(
         True, label="发送恢复通知", hint="只发给已收到本次告警的渠道"
@@ -56,7 +65,13 @@ class PluginOptions(PluginConfigBase):
 
 
 class Adapter(PluginConfigBase):
-    name: str = option("NapCat", label="名称", min_length=1, max_length=32)
+    name: str = option(
+        "NapCat",
+        label="适配器名称",
+        hint="自定义名称，会显示在通知中",
+        min_length=1,
+        max_length=32,
+    )
     enabled: bool = option(False, label="启用")
     ws_url: str = option("ws://127.0.0.1:3001", label="OneBot 11 正向 WebSocket 地址")
     # 列表项编辑器不支持密码控件，令牌在此处以明文显示。
@@ -66,8 +81,8 @@ class Adapter(PluginConfigBase):
 class Monitor(PluginConfigBase):
     __ui_label__ = "监控项"
     adapters: list[Adapter] = option(
-        label="OneBot 账号",
-        hint="每个 QQ 账号一项。地址和令牌与 OneBot 适配器的 [client] 设置一致",
+        label="adapters",
+        hint="每个要监控的连接添加一项，地址和令牌与适配器的 [client] 设置一致",
         default_factory=lambda: [Adapter()],
     )
 

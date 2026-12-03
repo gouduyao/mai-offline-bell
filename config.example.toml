@@ -6,6 +6,7 @@ bot_name = "麦麦"
 interval_seconds = 60
 timeout_seconds = 10
 failure_threshold = 2
+notify_cooldown_seconds = 300  # 持续离线时再次提醒的间隔；0 表示仅首次告警
 notify_recovery = true
 
 [[monitor.adapters]]

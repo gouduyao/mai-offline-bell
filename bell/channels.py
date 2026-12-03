@@ -1,4 +1,4 @@
-"""四个渠道的出站协议。异常内容可以直接写日志，避免暴露 URL 或响应正文。"""
+"""通知渠道的出站协议。异常内容可以直接写日志，避免暴露 URL 或响应正文。"""
 
 import base64
 import hashlib
@@ -125,7 +125,7 @@ async def send(
     *,
     urgent: bool = True,
 ) -> None:
-    """urgent 为 False 表示恢复通知，Bark 会降为普通级别。"""
+    """恢复和测试通知传入 urgent=False，使 Bark 以普通级别投递。"""
     try:
         url, data, code_fields, success = _request(
             channel, settings, title, body, urgent

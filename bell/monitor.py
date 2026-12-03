@@ -3,6 +3,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+from time import monotonic
 from uuid import uuid4
 
 import aiohttp
@@ -83,18 +84,16 @@ async def probe(
 
 @dataclass
 class Incident:
-    failures: int = 0
-    same_count: int = 0
-    last_sample: Status = Status.ONLINE
+    unknown_count: int = 0
     status: Status = Status.ONLINE
     delivered: dict[str, Status] = field(default_factory=dict)
     recovery_due: dict[str, Status] = field(default_factory=dict)
+    offline_sent_at: dict[str, float] = field(default_factory=dict)
 
     def observe(self, sample: Status, settings: Settings) -> set[str]:
-        self.same_count = self.same_count + 1 if sample is self.last_sample else 1
-        self.last_sample = sample
+        self.unknown_count = self.unknown_count + 1 if sample is Status.UNKNOWN else 0
         if sample is Status.ONLINE:
-            self.failures = 0
+            self.offline_sent_at.clear()
             if self.status is not Status.ONLINE:
                 self.recovery_due, self.delivered = self.delivered, {}
                 self.status = Status.ONLINE
@@ -102,25 +101,39 @@ class Incident:
                 self.recovery_due.clear()
             return set(self.recovery_due)
 
-        self.failures += 1
-        threshold = settings.plugin.failure_threshold
-        if self.failures < threshold:
-            return set()
-        if self.same_count >= threshold and not (
-            # 已确认掉线后客户端常会重启，探测随之变为不可达，不必再报一次「未知」。
-            self.status is Status.OFFLINE and sample is Status.UNKNOWN
-        ):
+        if sample is Status.OFFLINE:
             self.status = sample
         elif self.status is Status.ONLINE:
-            # 连续异常但原因不同也要告警，只有连续明确的 false 才判定账号掉线。
+            if self.unknown_count < settings.plugin.failure_threshold:
+                return set()
             self.status = Status.UNKNOWN
-        # 本轮样本与告警状态不同也照常补发失败渠道，正文的详情取自本轮探测。
+        # 已确认的离线事件一直保留，直到客户端明确报告在线。
         self.recovery_due.clear()
+        now = monotonic()
+        cooldown = settings.plugin.notify_cooldown_seconds
         return {
             ch
             for ch in settings.destinations()
             if self.delivered.get(ch) is not self.status
+            or (
+                self.status is Status.OFFLINE
+                and cooldown > 0
+                and ch in self.offline_sent_at
+                and now - self.offline_sent_at[ch] >= cooldown
+            )
         }
+
+    def next_check_delay(self, settings: Settings, failed: set[str]) -> float:
+        delay = settings.plugin.interval_seconds
+        cooldown = settings.plugin.notify_cooldown_seconds
+        if not cooldown or self.status is not Status.OFFLINE:
+            return delay
+        now = monotonic()
+        # 到期时先重新探测。失败渠道等下一轮重试，避免过期时间导致忙循环。
+        for channel, sent in self.offline_sent_at.items():
+            if channel not in failed:
+                delay = min(delay, max(0.0, sent + cooldown - now))
+        return delay
 
 
 async def check(
@@ -129,7 +142,7 @@ async def check(
     adapter: Adapter,
     incident: Incident,
     logger: logging.Logger,
-) -> None:
+) -> float:
     sample, detail = await probe(session, adapter, settings.plugin.timeout_seconds)
     previous = incident.status
     pending = incident.observe(sample, settings)
@@ -138,12 +151,15 @@ async def check(
             "麦麦掉线铃 · %s %s（%s）", adapter.name, incident.status.value, detail
         )
     if not pending:
-        return
+        return incident.next_check_delay(settings, set())
 
     stamp = datetime.now().astimezone().isoformat(sep=" ", timespec="seconds")
+    failed: set[str] = set()
 
     async def deliver(channel: str) -> None:
         status = incident.status.value
+        if incident.status is Status.OFFLINE and channel in incident.offline_sent_at:
+            status = "QQ 尚未恢复上线"
         if incident.status is Status.ONLINE:
             status = (
                 "QQ 已恢复上线"
@@ -162,6 +178,7 @@ async def check(
                 urgent=incident.status is not Status.ONLINE,
             )
         except channels.PushError as exc:
+            failed.add(channel)
             logger.warning(
                 "麦麦掉线铃 · %s %s推送失败（%s），下轮重试", channel, status, exc
             )
@@ -170,5 +187,8 @@ async def check(
             incident.recovery_due.pop(channel, None)
         else:
             incident.delivered[channel] = incident.status
+            if incident.status is Status.OFFLINE:
+                incident.offline_sent_at[channel] = monotonic()
 
     await asyncio.gather(*(deliver(channel) for channel in pending))
+    return incident.next_check_delay(settings, failed)

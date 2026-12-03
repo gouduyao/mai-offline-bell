@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "id": "rainbear.mai-offline-bell",
   "name": "麦麦掉线铃",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "定时查询 OneBot 11 客户端（NapCat、SnowLuma 等）报告的 QQ 在线状态，通过 Server 酱、PushPlus、飞书、钉钉或 Bark 发送掉线、探测异常和恢复通知。",
   "author": {"name": "rainbear", "url": "https://github.com/gouduyao"},
   "urls": {"repository": "https://github.com/gouduyao/mai-offline-bell"},
